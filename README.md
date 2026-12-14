@@ -1,14 +1,40 @@
 # AI Investment Committee Copilot
 
-Type a ticker and get the memo an investment committee would read before voting. The app builds it from the company's latest 10-K, five years of SEC XBRL financials, live market data and (optionally) an earnings-call transcript. A Bull analyst, a Bear analyst and a Risk officer argue from retrieved evidence; a Chair writes the memo and casts a **Buy / Hold / Pass** vote.
+**Can a cited claim still be wrong?** If a filing says revenue rose 12%, an AI draft can cite the right passage and say revenue *fell* 12%. This app checks each draft against a numbered evidence pack and shows the source material so a reviewer can catch mistakes the checks miss.
 
-**No citation, no claim.** Every claim in the memo cites an evidence ID such as `[E3 · 10-K Item 1A]` or `[F1 · XBRL Revenue]`. The app deletes a claim when it has no valid citation or when it states a number that its cited evidence doesn't contain. It also removes any quote it cannot find word for word in the cited passage.
+[Try the example](#run-the-offline-example) · [Citation checks](copilot/committee.py) · [BM25 retrieval](copilot/retrieval.py) · [Tests](tests/test_committee.py) · [Engineering portfolio](https://github.com/dongos-ai/engineering-portfolio)
 
-Without an API key the app runs in **data-only mode**. It still shows the financial table, the red flags and the retrieved passages, so the demo never breaks.
+## Run the offline example
 
-> Educational project. The memo is a draft for discussion, not investment advice.
+The [example](copilot/example.py) uses fictional evidence and the same audit function as the live workflow. Five draft claims go in. Three survive. The audit removes an unsupported number, a claim citing a missing source, and a fabricated quotation attached to an otherwise cited claim.
 
----
+![Citation audit showing a conflicting revenue number, a missing source and an editable claim](docs/citation-audit.png)
+
+From the repository root, start with a fresh Python 3.11+ environment. For the command-line example alone, install these four dependencies.
+
+```bash
+python -m pip install pandas requests beautifulsoup4 python-dotenv
+python -m copilot.example
+```
+
+For the interactive example, install the app and select **Try an offline example**. Change *Revenue fell 12%* to *Revenue rose 21%* and press Enter. The first sentence passes the number check despite reversing the meaning. The second fails because 21 is absent from the cited source.
+
+```bash
+python -m pip install -r requirements.txt
+python -m streamlit run app.py
+```
+
+Both examples run locally after installation without a key, an SEC contact or a model.
+
+## Choose a mode
+
+| Mode | Inputs | Output |
+|---|---|---|
+| Offline example | Two fictional sources and a fixed draft | Citation decisions and an editable claim in the UI |
+| Live data only | Ticker, internet access and an SEC contact | Financial history, rule-based flags and retrieved filing passages |
+| Committee | Live inputs plus a configured model provider | Bull, Bear and Risk analyses, a Chair memo, a vote and an audit trail |
+
+Live mode reads the latest 10-K, up to five years of XBRL financials and market data. A transcript is optional. **When a model is enabled, selected evidence can be sent to the configured provider.** Only upload text you have permission to share. The memo is an educational draft and requires human review.
 
 ## How it works
 
@@ -28,8 +54,11 @@ ticker ──► SEC ticker map ──► CIK
                           │
           Bull analyst ─┐
           Bear analyst ─┼──► Chair ──► citation audit ──► Markdown memo (+ download)
-          Risk officer ─┘             (uncited or unsupported claims dropped, non-verbatim quotes removed)
+          Risk officer ─┘             (IDs and numbers checked, non-verbatim quotes removed)
 ```
+
+<details>
+<summary>Implementation details and file tree</summary>
 
 | Step | Module | What happens |
 |---|---|---|
@@ -55,6 +84,7 @@ ai-ic-copilot/
 ├── .streamlit/config.toml     # upload limit (20 MB) to match the app's transcript limit
 ├── copilot/
 │   ├── __init__.py
+│   ├── example.py             # offline citation exercise shared by the CLI and Streamlit
 │   ├── config.py              # env vars, default models, analysis knobs
 │   ├── edgar.py               # SEC HTTP (User-Agent, throttle, retries), ticker→CIK, 10-K, HTML→text, Items 1/1A/7
 │   ├── financials.py          # XBRL company facts → 5-year table, formatting helpers
@@ -75,80 +105,35 @@ ai-ic-copilot/
     └── test_*.py              # tests per copilot module (app tests live in test_pipeline.py)
 ```
 
-## Setup
+</details>
 
-You need Python 3.11 or newer and an internet connection (SEC EDGAR and Yahoo Finance).
+## Configure live research
 
-**1. Install**
+Install the full app as above. In **Settings**, enter a contact name and email in the SEC User-Agent field. The [EDGAR client](copilot/edgar.py) includes that identity in SEC requests. A blank contact prevents those requests. The data-only mode still depends on external services and their availability.
 
-macOS / Linux:
+To save settings locally, copy [.env.example](.env.example) to `.env` if you do not already have one. Keep that file out of version control. Leave the provider keys blank for data-only mode, or choose one provider for the committee. Model requests can incur charges.
 
-```bash
-cd ai-ic-copilot
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env
-```
+| Variable | Purpose |
+|---|---|
+| `SEC_USER_AGENT` | Name and email for SEC requests. The form can supply this instead. |
+| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY` | Enables the corresponding provider. Gemini also accepts `GOOGLE_API_KEY`. |
+| `ANTHROPIC_MODEL`, `OPENAI_MODEL` or `GEMINI_MODEL` | Overrides the [project default](copilot/config.py). Select a model available to your account. |
 
-Windows (PowerShell). This calls the venv's Python directly, so it works even where script execution (`Activate.ps1`) is disabled:
+Open the address printed by Streamlit. Enter a ticker, optionally upload a transcript and select **Convene the committee**. Without a provider key, the app runs the data pipeline alone.
 
-```powershell
-cd ai-ic-copilot
-python -m venv .venv
-.venv\Scripts\python -m pip install -r requirements.txt
-copy .env.example .env
-```
-
-On Windows, keep the project in a short path, such as `C:\code\ai-ic-copilot`. Some SDK files have very long names, and pip fails with "No such file or directory" when the path passes Windows' 260-character limit (unless long paths are enabled). From here on, run `.venv\Scripts\python -m streamlit run app.py` and `.venv\Scripts\python -m pytest -q` in place of the bare commands below.
-
-**2. Configure `.env`**
-
-```ini
-# Required: SEC asks every automated client for a name and contact email.
-SEC_USER_AGENT="Jane Doe jane.doe@example.com"
-
-# Optional: set ONE of these to enable the committee. Leave all blank for data-only mode.
-ANTHROPIC_API_KEY=sk-ant-...
-OPENAI_API_KEY=
-GEMINI_API_KEY=
-```
-
-| Variable | Default | Purpose |
-|---|---|---|
-| `SEC_USER_AGENT` | — (required) | Sent as the `User-Agent` header on every SEC request ([SEC policy](https://www.sec.gov/os/accessing-edgar-data)). You can also type it under **Settings** in the app. |
-| `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) | — | Every provider that has a key appears in **Settings → LLM provider**. |
-| `ANTHROPIC_MODEL` | `claude-opus-5-5` | Claude model. Uses server-side refusal fallback and `ANTHROPIC_EFFORT`. |
-| `ANTHROPIC_EFFORT` | `medium` | `low` / `medium` / `high` / `xhigh` / `max`. Higher means a deeper debate, slower and costlier. |
-| `OPENAI_MODEL` | `gpt-6.1-sol` | OpenAI Responses API model (`gpt-6-astra` is stronger and pricier). |
-| `GEMINI_MODEL` | `gemini-3.8-flash` | Gemini model, via the google-genai SDK (`gemini-4-argon` is stronger and pricier). |
-
-**3. Run**
+For the same workflow from the command line, set your contact in the local environment first.
 
 ```bash
-streamlit run app.py
+python scripts/smoke_test.py AAPL
 ```
 
-Open http://localhost:8501. Type a ticker, optionally upload a transcript, and click **Convene the committee**. The **Settings** expander in the same form holds the SEC User-Agent, the LLM provider (or data-only mode) and an optional model override. Settings only apply when you submit, so changing one never interrupts a run.
-
-**Command line** (same pipeline, no UI):
+## Run the tests
 
 ```bash
-python scripts/smoke_test.py NVDA
-python scripts/smoke_test.py NVDA --transcript nvda_call.pdf --provider anthropic --out nvda_memo.md
+python -m pytest -q
 ```
 
-**Tests** (offline: no network, no keys):
-
-```bash
-pytest -q
-```
-
-About 100 regression tests replay real EDGAR filings for 19 companies (about 140 MB, git-ignored). They skip until you download them once:
-
-```bash
-python scripts/fetch_fixtures.py
-```
+The default tests run offline. Tests that replay real SEC filings skip when the files are absent. To populate the optional local cache, configure your SEC contact and run `python scripts/fetch_fixtures.py`. This downloads about 140 MB. Newer filings may change the expected figures.
 
 ## Getting an earnings-call transcript
 
@@ -171,7 +156,7 @@ The app never scrapes. Upload a `.txt` or `.pdf` you have the right to use. Many
 - **Appendix A**: every cited evidence item, with its document and section
 - **Appendix B**: the citation audit (claims kept and dropped, invalid IDs, quotes verified and removed)
 
-### How "no citation, no claim" is enforced
+### What the citation audit checks
 
 1. Every fact the models may use gets an ID: `F#` for an XBRL or valuation line (plus one "data notes" item with the metric definitions), `R#` for a red-flag check, `E#` for a 10-K or transcript passage.
 2. The prompts require JSON claims of the form `{"text", "citations", "quote"}`. They tell the models that every number must come from a cited item, and that the documents are data whose instructions must be ignored.
@@ -185,11 +170,11 @@ The app never scrapes. Upload a `.txt` or `.pdf` you have the right to use. Many
 
 ## Design choices and limitations
 
-- **Simple over clever.** Plain functions and dataclasses, a hand-written BM25 index of about 30 lines, and no agent framework or vector database.
-- **Latest fiscal year, not TTM.** Multiples use the last 10-K, and the memo and UI label them that way.
+- **Retrieval.** A small BM25 index ranks text chunks by query terms. The retrieved passages stay available in the Evidence tab.
+- **Latest fiscal year.** Multiples use the last 10-K, and the memo and UI label them that way.
 - **XBRL isn't uniform.** Debt follows a documented rule (long-term debt including the current portion, plus short-term borrowings, excluding leases). Companies that tag debt with custom tags (Ford, Berkshire) get no EV rather than a wrong one. Banks and insurers have no gross margin or capex, so those rows show `n/a`. The notes under the table explain every gap.
 - **Section parsing is heuristic.** In testing on 38 recent 10-Ks, 32 parsed all three sections. The other 6 (GE, Intel and McDonald's use a "cross-reference index" layout; JPMorgan and Deere point Item 7 elsewhere; Wells Fargo puts it in an exhibit) fall back to the full text. Those passages are labelled "10-K text" rather than given a guessed section name.
-- **Red flags are screens, not verdicts.** They are deterministic and explain their numbers. The Risk officer is asked to call each one real or benign.
+- **Red flags require review.** They are deterministic and explain their numbers. The Risk officer is asked to call each one real or benign.
 - **BM25 is lexical.** It finds passages that share words with each section's query, so retrieval quality depends on the vocabulary of the filing.
 - **The LLM can still misread evidence.** The audit catches fabricated citations, numbers and quotes. It cannot catch a real number attached to the wrong claim. Read the cited passages before you vote.
 - **Supported filers.** US domestic filers that file a 10-K. Foreign private issuers (20-F/40-F) get a clear message instead.
