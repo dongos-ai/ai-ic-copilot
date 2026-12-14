@@ -9,6 +9,7 @@ import streamlit as st
 
 from copilot import config
 from copilot.committee import ROLE_NAMES, EvidencePack
+from copilot.example import check_revenue, example_pack, run_example
 from copilot.financials import format_money, format_multiple, format_pct, format_price
 from copilot.llm import PROVIDER_LABELS, available_providers
 from copilot.memo import escape_md, financial_snapshot_markdown, memo_filename, render_claim
@@ -267,13 +268,50 @@ def render_diagnostics_tab(result: AnalysisResult) -> None:
 
 # ---------------------------------------------------------------------------------------------
 
+@st.dialog("Offline citation audit", width="large")
+def show_example() -> None:
+    st.caption("Example Co. · Fictional data · Runs locally without an API key or a model")
+    pack = example_pack()
+    memo, audit = run_example()
+
+    st.markdown("**Source material**")
+    for item in pack.items:
+        st.markdown(f"`{item.id}`  {escape_md(item.text)}")
+
+    kept, dropped, quotes = st.columns(3)
+    kept.metric("Claims kept", f"{audit.claims_kept} of {audit.claims_total}")
+    dropped.metric("Claims removed", len(audit.dropped))
+    quotes.metric("Quotes removed", audit.quotes_removed)
+
+    st.markdown("**What the audit removed**")
+    for reason in audit.dropped:
+        st.markdown(f"- {escape_md(reason)}")
+    st.markdown("The draft also quoted “We had a delay in shipments.” That phrase never appears in E1, "
+                "so the audit removed the quote and kept the cited claim.")
+    with st.expander("Read the surviving claims"):
+        for claim in memo["thesis"]:
+            st.markdown(f"`{claim['citations'][0]}`  {escape_md(claim['text'])}")
+            if claim["quote"]:
+                st.markdown(f"> {escape_md(claim['quote'])}")
+
+    text = st.text_input("Test a claim against F1", value="Revenue fell 12%.", max_chars=180,
+                         help="Edit the claim and press Enter. Try changing 12 to 21.")
+    if check_revenue(text):
+        st.info("Passed the citation and number checks. Compare the direction of the change with F1.")
+    else:
+        st.warning("Removed. Enter a claim with numbers that appear in F1, or try “Revenue rose 12%.”")
+    st.caption("The audit can find a matching number even when a sentence reverses its meaning.")
+
+
 def main() -> None:
     st.set_page_config(page_title=config.APP_NAME, page_icon=":material/gavel:", layout="wide")
     st.title(config.APP_NAME)
-    st.caption("Reads a company's latest 10-K, five years of SEC XBRL financials and (optionally) an earnings-call "
-               "transcript. A Bull analyst, a Bear analyst and a Risk officer argue from cited evidence; the Chair "
-               "writes the memo and casts the vote. Draft for discussion, not investment advice.")
-
+    st.caption("Review a company’s filings, financial statements and optional earnings transcript. "
+               "Each draft memo links claims to evidence for human review. Educational use only.")
+    if st.button("Try an offline example", key="offline_example", icon=":material/fact_check:"):
+        show_example()
+    st.subheader("Research a company")
+    st.caption("Live data needs internet access and an SEC contact. Add a model key to generate a committee memo.")
     submitted, ticker, upload, settings = render_form()
     if submitted:
         if not ticker.strip():
