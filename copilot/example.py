@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .committee import CitationAudit, EvidenceItem, EvidencePack, enforce_citations
+from .citations import CitationAudit, EvidenceItem, EvidencePack, enforce_citations
 
 
 def example_pack() -> EvidencePack:
@@ -58,6 +58,9 @@ def main() -> None:
         print(reason)
     print(f"Quotes verified: {audit.quotes_verified}. Quotes removed: {audit.quotes_removed}.")
 
+    for draft in ("Revenue rose 56%.", "Revenue growth was -12%."):
+        verdict = "passed" if check_revenue(draft) else "failed"
+        print(f'Numeric check: "{draft}" {verdict}.')
     counterexample = "Revenue fell 12%."
     status = "passed" if check_revenue(counterexample) else "failed"
     print(f'\nReview limit: "{counterexample}" {status} the check. The source says revenue rose.')

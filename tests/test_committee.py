@@ -649,3 +649,30 @@ def test_real_fixture_data_notes_carry_the_financial_notes(fixture_dir):
     notes = next(item for item in build_evidence_pack({}, fin, None, []).items if item.section == "Data notes")
     assert "operating cash flow - capex" in notes.text and fin.notes
     assert all(note in notes.text for note in fin.notes)
+
+
+@pytest.mark.parametrize("source,draft,kept", [
+    ("Revenue rose 12% to $56 million.", "Revenue rose 56%.", False),
+    ("Revenue rose 12% to $56 million.", "Revenue was $12 million.", False),
+    ("Growth was -12.4%.", "Growth was 12%.", False),
+    ("Growth was −12.4%.", "Growth was -12 percent.", True),
+    ("Growth was +12.4%.", "Growth was 12 %.", True),
+    ("Cash flow was -$15.3M.", "Cash flow was $15.3M.", False),
+    ("Cash flow was $-15.3M.", "Cash flow was −$15.3M.", True),
+    ("Margin was between 45% and 46%.", "Margin was 45-46%.", True),
+    ("Margin was 45–46%.", "Margin was 45 percent to 46 percent.", True),
+    ("Margin was 45 to 46%.", "Margin was 45%.", True),
+    ("FY2024-FY2025", "FY2025", True),
+    ("Growth was 1,000%.", "Growth was 1%.", False),
+])
+def test_signed_values_and_percentages(source, draft, kept):
+    evidence = EvidencePack([EvidenceItem("F1", "financial", "Example", "Annual", "Fact", source)])
+    result, _ = enforce_citations({"thesis": [claim(draft, ["F1"])]}, evidence)
+    assert bool(result["thesis"]) is kept
+
+
+def test_long_model_generated_id_does_not_abort_audit(pack):
+    malformed = "F" + "8" * 5000
+    result, audit = enforce_citations({"thesis": [claim("Example", [malformed, "E0001"])]}, pack)
+    assert result["thesis"][0]["citations"] == ["E1"]
+    assert audit.invalid_ids == [malformed]
