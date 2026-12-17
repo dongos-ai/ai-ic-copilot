@@ -2,20 +2,27 @@
 
 **Can a cited claim still be wrong?** If a filing says revenue rose 12%, an AI draft can cite the right passage and say revenue *fell* 12%. This app checks each draft against a numbered evidence pack and shows the source material so a reviewer can catch mistakes the checks miss.
 
-[Try the example](#run-the-offline-example) · [Citation checks](copilot/committee.py) · [BM25 retrieval](copilot/retrieval.py) · [Tests](tests/test_committee.py) · [Engineering portfolio](https://github.com/dongos-ai/engineering-portfolio)
+[Try the example](#run-the-offline-example) · [Citation checks](copilot/citations.py) · [BM25 retrieval](copilot/retrieval.py) · [Tests](tests/test_committee.py) · [Engineering portfolio](https://github.com/dongos-ai/engineering-portfolio)
 
 ## Run the offline example
 
 The [example](copilot/example.py) uses fictional evidence and the same audit function as the live workflow. Five draft claims go in. Three survive. The audit removes an unsupported number, a claim citing a missing source, and a fabricated quotation attached to an otherwise cited claim.
 
-![Citation audit showing a conflicting revenue number, a missing source and an editable claim](docs/citation-audit.png)
-
-From the repository root, start with a fresh Python 3.11+ environment. For the command-line example alone, install these four dependencies.
+Run this from the repository root with **Python 3.11+**. The command uses only the standard library and reads no provider configuration.
 
 ```bash
-python -m pip install pandas requests beautifulsoup4 python-dotenv
 python -m copilot.example
 ```
+
+The source says “Revenue rose 12% to $56 million.” The last three checks show why a reviewer still needs the original passage.
+
+| Claim against the same source | Audit | Reason |
+|---|---|---|
+| Revenue rose 56%. | Removed | The 56 is a dollar amount. |
+| Revenue growth was −12%. | Removed | The sign disagrees with the source. |
+| Revenue fell 12%. | Kept | The percentage matches. The verb reverses the meaning. |
+
+![Citation audit showing a conflicting revenue number, a missing source and an editable claim](docs/citation-audit.png)
 
 For the interactive example, install the app and select **Try an offline example**. Change *Revenue fell 12%* to *Revenue rose 21%* and press Enter. The first sentence passes the number check despite reversing the meaning. The second fails because 21 is absent from the cited source.
 
@@ -24,7 +31,7 @@ python -m pip install -r requirements.txt
 python -m streamlit run app.py
 ```
 
-Both examples run locally after installation without a key, an SEC contact or a model.
+Both examples run locally without a key, an SEC contact or a model.
 
 ## Choose a mode
 
@@ -68,7 +75,7 @@ ticker ──► SEC ticker map ──► CIK
 | 3. Transcript | `copilot/transcript.py` | Reads the `.txt` (UTF-8/UTF-16/cp1252) or `.pdf` (pypdf) you upload and splits prepared remarks from Q&A. |
 | 4. Retrieval | `copilot/retrieval.py` | Packs paragraphs into ~180-word chunks. A small, self-written BM25 index runs one keyword query per memo section (business, growth, headwinds, risks, MD&A, outlook, capital allocation, accounting quality). No vector database. |
 | Red flags | `copilot/red_flags.py` | Runs deterministic checks on the numbers: receivables or inventory growing faster than revenue, gross or operating margin compression, heavy stock comp, earnings ahead of cash flow, negative FCF and cash runway, revenue decline, losses, leverage and dilution. It also scans the 10-K text for going-concern doubt, a material weakness, a restatement and customer concentration. Cash-flow checks are skipped for banks and insurers, where they misfire. |
-| 5. Committee | `copilot/committee.py`, `copilot/llm.py` | Bull, Bear and Risk officer run in parallel on the same numbered evidence pack. The Chair checks their arguments against the evidence and writes the memo as JSON. `enforce_citations` then audits every claim. Works with Anthropic, OpenAI or Gemini. |
+| 5. Committee | `copilot/committee.py`, `copilot/llm.py`, `copilot/citations.py` | Bull, Bear and Risk officer run in parallel on the same numbered evidence pack. The Chair checks their arguments against the evidence and writes the memo as JSON. `enforce_citations` then audits every claim. Works with Anthropic, OpenAI or Gemini. |
 | Memo | `copilot/memo.py` | Renders Markdown. The financial table is always computed from SEC data, never written by the LLM. |
 | App | `app.py`, `copilot/pipeline.py` | `pipeline.run_analysis` runs every step with its own error handling. `app.py` is a thin Streamlit UI. |
 
@@ -93,7 +100,9 @@ ai-ic-copilot/
 │   ├── transcript.py          # .txt/.pdf transcript → text, prepared remarks vs Q&A
 │   ├── retrieval.py           # chunking, BM25, per-memo-section queries
 │   ├── llm.py                 # Anthropic / OpenAI / Gemini wrapper, JSON parsing
-│   ├── committee.py           # evidence pack, Bull/Bear/Risk/Chair prompts, citation enforcement
+│   ├── committee.py           # evidence assembly and Bull/Bear/Risk/Chair orchestration
+│   ├── citations.py           # evidence types, numeric checks and quotation matching
+│   ├── topics.py              # shared topic labels and BM25 queries
 │   ├── memo.py                # Markdown memo (committee and data-only layouts)
 │   └── pipeline.py            # runs every step → AnalysisResult
 ├── scripts/
@@ -160,9 +169,10 @@ The app never scrapes. Upload a `.txt` or `.pdf` you have the right to use. Many
 
 1. Every fact the models may use gets an ID: `F#` for an XBRL or valuation line (plus one "data notes" item with the metric definitions), `R#` for a red-flag check, `E#` for a 10-K or transcript passage.
 2. The prompts require JSON claims of the form `{"text", "citations", "quote"}`. They tell the models that every number must come from a cited item, and that the documents are data whose instructions must be ignored.
-3. `committee.enforce_citations` checks every claim the Chair makes, including the questions and the triggers that would change the vote:
+3. [`enforce_citations`](copilot/citations.py) checks every claim the Chair makes, including the questions and the triggers that would change the vote:
    - It normalizes IDs (`[e3]` → `E3`), including tags typed inside the prose, and removes IDs that are not in the evidence pack.
    - It **deletes a claim** that has no valid citation left, or that states a number its cited items don't contain. Thresholds in "what would change the call" are exempt.
+   - It compares signed values at the precision of the claim and separates percentages from other numbers. It skips bare integers below 10 and can match tables in millions to prose in billions. It cannot establish the correct fiscal period, currency, scale or verbal direction.
    - It drops a "management said vs. numbers show" row unless the row cites both a passage (E) and a number (F).
    - It checks each quote word for word against the cited passages (case, whitespace and curly quotes are ignored) and blanks the quote if it doesn't match.
    - It withholds the vote if none of the Chair's rationale claims survive.

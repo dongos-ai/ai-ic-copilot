@@ -52,3 +52,15 @@ def test_offline_example_does_not_run_live_research(monkeypatch):
     assert not app.exception
     assert any(metric.label == "Claims kept" and metric.value == "3 of 5" for metric in app.metric)
     assert any("Passed the citation" in notice.value for notice in app.info)
+
+
+def test_cli_without_site_packages():
+    import subprocess
+    import sys
+
+    result = subprocess.run([sys.executable, "-E", "-S", "-m", "copilot.example"],
+                            cwd=ROOT, capture_output=True, text=True, check=True)
+    assert "Kept 3 of 5" in result.stdout
+    assert '"Revenue rose 56%." failed' in result.stdout
+    assert '"Revenue growth was -12%." failed' in result.stdout
+    assert '"Revenue fell 12%." passed' in result.stdout
