@@ -58,7 +58,8 @@ def main() -> None:
         print(reason)
     print(f"Quotes verified: {audit.quotes_verified}. Quotes removed: {audit.quotes_removed}.")
 
-    for draft in ("Revenue rose 56%.", "Revenue growth was -12%."):
+    for draft in ("Revenue rose 56%.", "Revenue growth was -12%.",
+                  "Revenue was $56 billion.", "Revenue was $56,000,000."):
         verdict = "passed" if check_revenue(draft) else "failed"
         print(f'Numeric check: "{draft}" {verdict}.')
     counterexample = "Revenue fell 12%."

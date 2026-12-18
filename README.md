@@ -2,7 +2,7 @@
 
 **Can a cited claim still be wrong?** If a filing says revenue rose 12%, an AI draft can cite the right passage and say revenue *fell* 12%. This app checks each draft against a numbered evidence pack and shows the source material so a reviewer can catch mistakes the checks miss.
 
-[Try the example](#run-the-offline-example) · [Citation checks](copilot/citations.py) · [BM25 retrieval](copilot/retrieval.py) · [Tests](tests/test_committee.py) · [Engineering portfolio](https://github.com/dongos-ai/engineering-portfolio)
+[Test a citation in the browser](https://dongos-ai.github.io/engineering-portfolio/#copilot) · [Try the example](#run-the-offline-example) · [Citation checks](copilot/citations.py) · [BM25 retrieval](copilot/retrieval.py) · [Tests](tests/test_committee.py) · [Engineering portfolio](https://github.com/dongos-ai/engineering-portfolio)
 
 ## Run the offline example
 
@@ -14,10 +14,12 @@ Run this from the repository root with **Python 3.11+**. The command uses only t
 python -m copilot.example
 ```
 
-The source says “Revenue rose 12% to $56 million.” The last three checks show why a reviewer still needs the original passage.
+The source says “Revenue rose 12% to $56 million.” The checks below show why a reviewer still needs the original passage.
 
 | Claim against the same source | Audit | Reason |
 |---|---|---|
+| Revenue was $56 billion. | Removed | A billion is 1,000 times a million. |
+| Revenue was $56,000,000. | Kept | The two amounts agree after conversion. |
 | Revenue rose 56%. | Removed | The 56 is a dollar amount. |
 | Revenue growth was −12%. | Removed | The sign disagrees with the source. |
 | Revenue fell 12%. | Kept | The percentage matches. The verb reverses the meaning. |
@@ -172,7 +174,8 @@ The app never scrapes. Upload a `.txt` or `.pdf` you have the right to use. Many
 3. [`enforce_citations`](copilot/citations.py) checks every claim the Chair makes, including the questions and the triggers that would change the vote:
    - It normalizes IDs (`[e3]` → `E3`), including tags typed inside the prose, and removes IDs that are not in the evidence pack.
    - It **deletes a claim** that has no valid citation left, or that states a number its cited items don't contain. Thresholds in "what would change the call" are exempt.
-   - It compares signed values at the precision of the claim and separates percentages from other numbers. It skips bare integers below 10 and can match tables in millions to prose in billions. It cannot establish the correct fiscal period, currency, scale or verbal direction.
+   - It separates percentages from amounts, converts explicit scales from thousands through trillions to base units and rounds once at the precision of the claim. The [regression tests](tests/test_citation_units.py) cover signs, units and amounts beyond the exact integer range of a binary float.
+   - Bare counts under 10 are exempt. For comma-grouped figures in a pipe-delimited row with no suffix, the audit uses an explicit heading such as “in thousands.” When the heading is missing it tries the literal amount and an assumed scale of millions. Review the original header, currency, fiscal period and direction of change.
    - It drops a "management said vs. numbers show" row unless the row cites both a passage (E) and a number (F).
    - It checks each quote word for word against the cited passages (case, whitespace and curly quotes are ignored) and blanks the quote if it doesn't match.
    - It withholds the vote if none of the Chair's rationale claims survive.

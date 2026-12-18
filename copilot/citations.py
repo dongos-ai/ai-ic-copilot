@@ -1,10 +1,10 @@
 """Audit a structured memo against its cited evidence using the standard library."""
 from __future__ import annotations
 
-import math
 import re
 import unicodedata
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN, localcontext
 
 from .topics import MEMO_QUERIES
 
@@ -86,12 +86,17 @@ NEGATIONS = ("not", "no", "never")  # "not a Buy" must not parse as Buy (nor "do
 
 _ID_RE = re.compile(r"\b([EFR])\s*-?\s*(\d+)\b", re.IGNORECASE)  # "E3", "[e3]", "F 12", "R-2"
 _INLINE_REF_RE = re.compile(r"\s*\[[EFR]\s*-?\s*\d+[^\]]*\]", re.IGNORECASE)  # "[E3 · 10-K Item 1A]" in prose
+_POWERS = {"k": 3, "thousand": 3, "m": 6, "mm": 6, "million": 6,
+           "b": 9, "bn": 9, "billion": 9, "t": 12, "trillion": 12}
+_TABLE_UNIT_RE = re.compile(r"\bin\s+(thousand|million|billion|trillion)s\b", re.IGNORECASE)
 # A dash between two numbers separates a range, as in "45-46%" or "2024-2025".
 _NUMBER_RE = re.compile(
     r"(?P<prefix>(?<![\d%])[-+−]\$?|\$[-+−]?)?"
-    r"(?P<number>\d+(?:,\d{3})*(?:\.\d+)?)"
+    r"(?P<number>\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)"
     # A single trailing percent marker applies to both ends of a range.
-    r"(?P<percent>\s*(?:%|percent\b)|(?=\s*(?:[-–—]|to\b)\s*[-+−]?\d+(?:\.\d+)?\s*(?:%|percent\b)))?",
+    r"(?P<percent>\s*(?:%|percent\b)|(?=\s*(?:[-–—]|to\b)\s*[-+−]?\d+(?:\.\d+)?\s*(?:%|percent\b)))?"
+    # NBSP is common in filings. Limit hyphenated scales to full words to avoid 10-K.
+    r"(?:[^\S\r\n]*(?:-(?=thousand|million|billion|trillion))?(?P<scale>thousand|million|billion|trillion|mm|bn|[kmbt])\b)?",
     re.IGNORECASE,
 )
 # Document references are not figures: "10-K", "Item 1A", "Note 19", "Q4", evidence ids such as "F15".
@@ -219,31 +224,76 @@ def _evidence_problem(claim: dict, kind: str, pack: EvidencePack) -> str:
     return ""
 
 
+@dataclass(frozen=True)
+class _Figure:
+    number: str
+    value: Decimal  # normalized to base units before rounding
+    power: int
+    percent: bool
+    marked: bool
+
+    def matches(self, source: Decimal) -> bool:
+        if source == self.value:
+            return True
+        # A tiny positive quantity should not justify a reported zero or a loss.
+        if not source or not self.value or source.is_signed() != self.value.is_signed():
+            return False
+        # "$416.2 billion" has a reporting increment of 10**8 base units.
+        places = len(self.number.partition(".")[2])
+        increment = Decimal(f"1e{self.power - places}")
+        with localcontext() as context:
+            context.prec = max(context.prec, len(self.number) + 1)
+            try:
+                return source.quantize(increment, rounding=ROUND_HALF_EVEN) == self.value
+            except InvalidOperation:  # unrelated source exceeds the claim's precision
+                return False
+
+
 def _numbers(text: str):
-    """Keep explicit signs and separate percentage values from other quantities."""
+    """Parse signed amounts exactly, including the abbreviations used by format_money."""
     for match in _NUMBER_RE.finditer(text):
         prefix = match["prefix"] or ""
         sign = "-" if "-" in prefix or "−" in prefix else ""
         number = sign + match["number"]
-        yield number, float(number.replace(",", "")), match["percent"] is not None, bool(prefix)
+        percent = match["percent"] is not None
+        power = 0 if percent else _POWERS.get((match["scale"] or "").lower(), 0)
+        value = Decimal(f"{number.replace(',', '')}e{power}")
+        yield _Figure(number, value, power, percent, bool(prefix or power))
+
+
+def _source_values(text: str):
+    """Respect an explicit table heading when a grouped amount has no suffix."""
+    heading = None
+    for line in text.splitlines():
+        unit = _TABLE_UNIT_RE.search(line)
+        if unit:
+            heading = _POWERS[unit.group(1).lower()]
+        elif "|" not in line:
+            heading = None
+        for figure in _numbers(line):
+            if "|" in line and not figure.percent and not figure.power and "," in figure.number:
+                # Preserve the historical fallback only for pipe-delimited rows that
+                # lost their heading. An explicit heading rules out both assumptions.
+                mantissa = figure.number.replace(",", "")
+                if heading is not None:
+                    yield False, Decimal(f"{mantissa}e{heading}")
+                    continue
+                yield False, Decimal(mantissa + "e6")
+            yield figure.percent, figure.value
 
 
 def _unsupported_numbers(text: str, ids: list[str], pack: EvidencePack) -> list[str]:
-    """Match rounded values at the precision of the claim. This cannot verify meaning."""
+    """Compare like units at the precision of the claim. This cannot verify meaning."""
     values = {True: set(), False: set()}
     for cid in ids:
-        for number, value, percent, _ in _numbers(pack.get(cid).text):
-            if math.isfinite(value):
-                values[percent].add(value)
-                if not percent and "," in number:  # tables in millions, prose in billions
-                    values[False].add(value / 1000)
+        for percent, value in _source_values(pack.get(cid).text):
+            values[percent].add(value)
     missing = []
-    for number, value, percent, marked in _numbers(_DOC_REF_RE.sub(" ", text)):
-        if not marked and not percent and "." not in number and value < 10:
+    for figure in _numbers(_DOC_REF_RE.sub(" ", text)):
+        if not figure.marked and not figure.percent and "." not in figure.number and figure.value < 10:
             continue  # bare counts such as "3 segments"
-        decimals = len(number.partition(".")[2])
-        if not any(round(v, decimals) == value for v in values[percent]) and number not in missing:
-            missing.append(number)
+        if figure.number not in missing and not any(figure.matches(v) for v in values[figure.percent]):
+            missing.append(figure.number)
     return missing
 
 
